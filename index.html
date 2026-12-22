@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ActivateKey</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f3f5f4; --card:#fff; --text:#17201d; --muted:#5a6762; --line:#7d8b85; --accent:#0b6b57; --on:#fff; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111715; --card:#1a2220; --text:#e8efec; --muted:#9fada7; --line:#6d7d76; --accent:#5cc9ae; --on:#08201a; --bad:#ff9d94; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none; }
+  body { margin:0; min-height:100dvh; padding:24px 16px; background:var(--bg); color:var(--text); font:16px/1.5 system-ui, "Noto Sans Thai", sans-serif; }
+  main { max-width:440px; margin:0 auto; padding:24px; background:var(--card); border-radius:12px; }
+  h1 { margin:0 0 24px; font-size:24px; line-height:1.25; }
+  label { display:block; margin-bottom:8px; font-weight:600; }
+  input, textarea, button { width:100%; font:inherit; border-radius:8px; }
+  input, textarea { padding:12px; color:inherit; background:var(--bg); border:1px solid var(--line); }
+  textarea { display:block; font-family:ui-monospace, Consolas, monospace; resize:vertical; overflow-wrap:anywhere; }
+  .field { margin-bottom:16px; }
+  button { min-height:48px; padding:8px 16px; border:1px solid var(--accent); background:var(--accent); color:var(--on); font-weight:600; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--accent); }
+  button:disabled { opacity:.6; cursor:default; }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  #status { min-height:24px; margin:12px 0; color:var(--muted); }
+  #status.bad { color:var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>ActivateKey</h1>
+  <form id="form" novalidate>
+    <div class="field">
+      <label for="password">รหัสผ่าน</label>
+      <input id="password" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="request">รหัสเครื่อง (Request Code)</label>
+      <textarea id="request" rows="2" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></textarea>
+    </div>
+    <button id="generate" type="submit">Generate Activation Key</button>
+  </form>
+  <p id="status" role="status"></p>
+  <div id="output" hidden>
+    <div class="field">
+      <label for="result">Activation Key</label>
+      <textarea id="result" rows="3" readonly></textarea>
+    </div>
+    <button id="copy" class="secondary" type="button">คัดลอกคีย์</button>
+  </div>
+</main>
+<script src="des.js"></script>
+<script>
+  // Encrypted with the password (PBKDF2-SHA256 + AES-256-GCM). Nothing here works without it.
+  const SEALED = { iterations: 1000000, salt: "xbLMRrGQQbA1g36E0gIkqg==", iv: "B+TkpOSp72WeQPyX", data: "MOQwwt7Fyk+I3RZkUnORmmJQ+GwIAWgiZvDgs5e5GaE=" };
+
+  const $ = (id) => document.getElementById(id);
+  const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const toB64 = (bytes) => btoa(String.fromCharCode(...bytes));
+  const utf8 = (s) => new TextEncoder().encode(s);
+
+  function say(text, bad = false) {
+    $("status").textContent = text;
+    $("status").className = bad ? "bad" : "";
+  }
+
+  async function unlock(password) {
+    const base = await crypto.subtle.importKey("raw", utf8(password), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", hash: "SHA-256", salt: fromB64(SEALED.salt), iterations: SEALED.iterations },
+      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(SEALED.iv) }, key, fromB64(SEALED.data)));
+  }
+
+  function clearResult() { $("output").hidden = true; $("result").value = ""; say(""); }
+  $("request").addEventListener("input", clearResult);
+  $("password").addEventListener("input", clearResult);
+
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearResult();
+    const password = $("password").value, request = $("request").value.trim();
+    if (!password) { say("กรอกรหัสผ่านก่อน", true); $("password").focus(); return; }
+    if (!request) { say("กรอกรหัสเครื่องก่อน", true); $("request").focus(); return; }
+    if (!globalThis.crypto?.subtle) { say("ต้องเปิดหน้านี้ผ่าน https", true); return; }
+
+    const controls = [$("generate"), $("password"), $("request")];
+    controls.forEach((c) => { c.disabled = true; });
+    say("กำลังสร้างคีย์…");
+    try {
+      const secret = await unlock(password);
+      $("result").value = toB64(encryptDesCbc(utf8(request), secret.subarray(0, 8), secret.subarray(8, 16)));
+      $("output").hidden = false;
+      say("สร้างคีย์แล้ว");
+    } catch (err) {
+      if (err.name === "OperationError") say("รหัสผ่านไม่ถูกต้อง ลองกรอกใหม่อีกครั้ง", true);
+      else say("สร้างคีย์ไม่สำเร็จ ลองใหม่อีกครั้ง", true);
+    } finally {
+      controls.forEach((c) => { c.disabled = false; });
+    }
+  });
+
+  $("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("result").value);
+      say("คัดลอกแล้ว");
+    } catch {
+      $("result").focus();
+      $("result").select();
+      say("คัดลอกอัตโนมัติไม่ได้ เลือกข้อความไว้ให้แล้ว กดคัดลอกจากเมนูของเครื่อง", true);
+    }
+  });
+</script>
+</body>
+</html>
